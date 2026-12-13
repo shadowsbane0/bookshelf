@@ -341,5 +341,24 @@ namespace NzbDrone.Core.Test.MediaCoverTests
             Mocker.GetMock<IHttpClient>()
                   .Verify(c => c.Get(It.IsAny<HttpRequest>()), Times.Once());
         }
+
+        [Test]
+        public void should_skip_book_covers_when_no_edition_is_monitored()
+        {
+            _edition.Monitored = false;
+
+            Assert.DoesNotThrow(() => Subject.EnsureBookCovers(_book));
+
+            Mocker.GetMock<IHttpClient>()
+                  .Verify(c => c.Get(It.IsAny<HttpRequest>()), Times.Never());
+        }
+
+        [Test]
+        public void should_skip_book_covers_when_book_has_no_editions()
+        {
+            _book.Editions = new List<Edition>();
+
+            Assert.DoesNotThrow(() => Subject.EnsureBookCovers(_book));
+        }
     }
 }

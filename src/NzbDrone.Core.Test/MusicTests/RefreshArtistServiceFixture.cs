@@ -181,6 +181,8 @@ namespace NzbDrone.Core.Test.MusicTests
         [Test]
         public void should_log_error_and_delete_if_musicbrainz_id_not_found_and_author_has_no_files()
         {
+            GivenAuthorBooks(false);
+
             Mocker.GetMock<IAuthorService>()
                 .Setup(x => x.DeleteAuthor(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<bool>()));
 
@@ -193,6 +195,30 @@ namespace NzbDrone.Core.Test.MusicTests
                 .Verify(v => v.DeleteAuthor(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<bool>()), Times.Once());
 
             ExceptionVerification.ExpectedErrors(1);
+            ExceptionVerification.ExpectedWarns(1);
+        }
+
+        private void GivenAuthorBooks(bool monitored)
+        {
+            _books.ForEach(x => x.Monitored = monitored);
+
+            Mocker.GetMock<IBookService>(MockBehavior.Strict)
+                .Setup(s => s.GetBooksByAuthor(It.IsAny<int>()))
+                .Returns(_books);
+        }
+
+        [Test]
+        public void should_not_delete_if_id_not_found_but_author_has_monitored_books()
+        {
+            GivenAuthorBooks(true);
+            GivenBooksForRefresh(new List<Book>());
+
+            Subject.Execute(new RefreshAuthorCommand(_author.Id));
+
+            Mocker.GetMock<IAuthorService>()
+                .Verify(v => v.DeleteAuthor(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<bool>()), Times.Never());
+
+            ExceptionVerification.ExpectedErrors(2);
             ExceptionVerification.ExpectedWarns(1);
         }
 

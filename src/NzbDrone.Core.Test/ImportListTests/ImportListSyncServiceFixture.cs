@@ -354,5 +354,32 @@ namespace NzbDrone.Core.Test.ImportListTests
             Mocker.GetMock<IImportListExclusionService>()
                 .Verify(v => v.All(), Times.Never);
         }
+
+        [TestCase(ImportListMonitorType.SpecificBook, MonitorTypes.None)]
+        [TestCase(ImportListMonitorType.EntireAuthor, MonitorTypes.All)]
+        [TestCase(ImportListMonitorType.None, MonitorTypes.None)]
+        public void author_only_item_should_only_monitor_whole_author_for_entire_author_lists(ImportListMonitorType monitor, MonitorTypes expected)
+        {
+            WithAuthorId();
+            WithMonitorType(monitor);
+
+            Subject.Execute(new ImportListSyncCommand());
+
+            Mocker.GetMock<IAddAuthorService>()
+                .Verify(v => v.AddAuthors(It.Is<List<Author>>(t => t.Count == 1 && t.First().AddOptions.Monitor == expected && !t.First().AddOptions.BooksToMonitor.Any()), false));
+        }
+
+        [Test]
+        public void specific_book_item_should_monitor_only_that_book_for_new_author()
+        {
+            WithBookId();
+            WithAuthorId();
+            WithMonitorType(ImportListMonitorType.SpecificBook);
+
+            Subject.Execute(new ImportListSyncCommand());
+
+            Mocker.GetMock<IAddAuthorService>()
+                .Verify(v => v.AddAuthors(It.Is<List<Author>>(t => t.Count == 1 && t.First().AddOptions.Monitor == MonitorTypes.None && t.First().AddOptions.BooksToMonitor.Count == 1), false));
+        }
     }
 }
