@@ -43,22 +43,48 @@ namespace NzbDrone.Core.ImportLists.Goodreads
         public DateTime UpdatedUtc { get; set; }
     }
 
+    public class GoodreadsHardcoverRunSummary
+    {
+        public int Total { get; set; }
+        public int Isbn { get; set; }
+        public int Search { get; set; }
+        public int OpenLibrary { get; set; }
+        public int AuthorSearch { get; set; }
+        public int Cache { get; set; }
+        public int BookLevel { get; set; }
+        public int AuthorOnly { get; set; }
+        public int NoMatch { get; set; }
+        public int CachedMiss { get; set; }
+        public int NotAttempted { get; set; }
+        public int SearchRequests { get; set; }
+        public bool BudgetCapped { get; set; }
+    }
+
     public class GoodreadsHardcoverResolver : IGoodreadsHardcoverResolver
     {
         public const string CacheFileName = "goodreads_hardcover_cache.json";
         public const string DefaultEndpoint = "https://api.hardcover.app/v1/graphql";
         public const int IsbnBatchSize = 75;
-        public const int MaxSearchRequestsPerRun = 400;
+        public const string DefaultOpenLibraryEndpoint = "https://openlibrary.org/search.json";
+        public const string OpenLibraryUserAgent = "Bookshelf Goodreads-Hardcover bridge (+https://github.com/shadowsbane0/bookshelf)";
+
+        // Hardcover requests (book/author searches and fallback ISBN lookups) allowed per run; sized so a ~1,850-item shelf
+        // finishes in one run. Items left over are reported as "not attempted", never as misses.
+        public const int MaxSearchRequestsPerRun = 2000;
         public const double AuthorAcceptScore = 0.90;
         public const double TitleAcceptScore = 0.85;
+        public const double WordPrefixTitleScore = 0.90;
 
         public static readonly TimeSpan HardcoverRateLimit = TimeSpan.FromSeconds(1.25); // 48 req/min
+        public static readonly TimeSpan OpenLibraryRateLimit = TimeSpan.FromSeconds(1);
         public static readonly TimeSpan NegativeCacheLifetime = TimeSpan.FromDays(7);
 
         private const int MaxAttempts = 5;
+        private const int OpenLibraryMaxAttempts = 2;
+        private const int OpenLibraryResultLimit = 10;
 
         private const string EditionsQuery = "query GoodreadsBridgeEditions($isbns: [String!]) {{ editions(where: {{{0}: {{_in: $isbns}}}}, limit: 1000) {{ id book_id isbn_10 isbn_13 book {{ id title contributions {{ author {{ id name }} }} }} }} }}";
-        private const string SearchQuery = "query GoodreadsBridgeSearch($q: String!, $type: String!) { search(query: $q, query_type: $type, per_page: 5, page: 1) { results } }";
+        private const string SearchQuery = "query GoodreadsBridgeSearch($q: String!, $type: String!) { search(query: $q, query_type: $type, per_page: 20, page: 1) { results } }";
 
         private static readonly object CacheLock = new object();
 
@@ -76,16 +102,22 @@ namespace NzbDrone.Core.ImportLists.Goodreads
             _logger = logger;
 
             Endpoint = DefaultEndpoint;
+            OpenLibraryEndpoint = DefaultOpenLibraryEndpoint;
+            SearchBudget = MaxSearchRequestsPerRun;
             EnvironmentVariableReader = Environment.GetEnvironmentVariable;
             Sleep = t => Thread.Sleep(t);
         }
 
         // Seams for testing / configuration.
         public string Endpoint { get; set; }
+        public string OpenLibraryEndpoint { get; set; }
+        public int SearchBudget { get; set; }
         public Func<string, string> EnvironmentVariableReader { get; set; }
         public Action<TimeSpan> Sleep { get; set; }
 
         public int ApiRequestCount { get; private set; }
+        public int OpenLibraryRequestCount { get; private set; }
+        public GoodreadsHardcoverRunSummary LastSummary { get; private set; }
 
         public bool IsHardcoverMode => string.Equals(EnvironmentVariableReader("HARDCOVER"), "true", StringComparison.OrdinalIgnoreCase);
 
@@ -128,29 +160,46 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                 EnsureCacheLoaded();
 
                 var matches = new GoodreadsHardcoverMatch[items.Count];
-                var counts = new Dictionary<string, int> { { "Cache", 0 }, { "ISBN", 0 }, { "Search", 0 } };
+                var counts = new Dictionary<string, int> { { "Cache", 0 }, { "ISBN", 0 }, { "Search", 0 }, { "OpenLibrary", 0 }, { "Author", 0 } };
                 var knownMisses = new HashSet<int>();
+                var searchedMisses = new HashSet<int>();
+                var staleAuthorOnly = new Dictionary<int, GoodreadsHardcoverMatch>();
                 var apiFailed = false;
+                var budgetCapped = false;
 
                 // 1. Cache
                 for (var i = 0; i < items.Count; i++)
                 {
                     foreach (var key in CacheKeys(items[i]))
                     {
-                        if (_cache.TryGetValue(key, out var hit))
+                        if (!_cache.TryGetValue(key, out var hit))
                         {
-                            if (hit.Resolved)
+                            continue;
+                        }
+
+                        if (hit.Resolved)
+                        {
+                            if (hit.HardcoverBookId.IsNullOrWhiteSpace() && DateTime.UtcNow - hit.UpdatedUtc >= NegativeCacheLifetime)
                             {
-                                matches[i] = Clone(hit, "Cache");
-                                counts["Cache"]++;
-                                break;
+                                // Author-only is a book-level miss: retry the book search once the entry is a week old.
+                                staleAuthorOnly[i] = hit;
+                                continue;
                             }
 
-                            if (DateTime.UtcNow - hit.UpdatedUtc < NegativeCacheLifetime)
-                            {
-                                knownMisses.Add(i);
-                            }
+                            matches[i] = Clone(hit, "Cache");
+                            counts["Cache"]++;
+                            break;
                         }
+
+                        if (DateTime.UtcNow - hit.UpdatedUtc < NegativeCacheLifetime)
+                        {
+                            knownMisses.Add(i);
+                        }
+                    }
+
+                    if (matches[i] != null)
+                    {
+                        staleAuthorOnly.Remove(i);
                     }
                 }
 
@@ -166,7 +215,7 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                     _logger.Warn(ex, "{0}: Hardcover ISBN lookup failed; remaining items will be retried on the next sync", listName);
                 }
 
-                // 3. Search fallback (book+author, then author)
+                // 3. Search fallback (title-only, main title, title+author, Open Library ISBNs, then author only)
                 var searches = 0;
                 for (var i = 0; i < items.Count && !apiFailed; i++)
                 {
@@ -175,9 +224,9 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                         continue;
                     }
 
-                    if (searches >= MaxSearchRequestsPerRun)
+                    if (searches >= SearchBudget)
                     {
-                        _logger.Info("{0}: reached {1} Hardcover search requests this run; remaining items will be resolved on later syncs", listName, MaxSearchRequestsPerRun);
+                        budgetCapped = true;
                         break;
                     }
 
@@ -187,11 +236,19 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                         if (match != null)
                         {
                             matches[i] = match;
-                            counts["Search"]++;
+                            counts[match.Method]++;
                             Store(items[i], match);
+                        }
+                        else if (staleAuthorOnly.TryGetValue(i, out var stale))
+                        {
+                            stale.UpdatedUtc = DateTime.UtcNow;
+                            matches[i] = Clone(stale, "Cache");
+                            counts["Cache"]++;
+                            Store(items[i], stale);
                         }
                         else
                         {
+                            searchedMisses.Add(i);
                             Store(items[i], new GoodreadsHardcoverMatch { Resolved = false, Method = "Search", UpdatedUtc = DateTime.UtcNow });
                         }
                     }
@@ -202,9 +259,30 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                     }
                 }
 
+                // Items not searched this run keep their older author-only mapping.
+                foreach (var pair in staleAuthorOnly)
+                {
+                    if (matches[pair.Key] == null)
+                    {
+                        matches[pair.Key] = Clone(pair.Value, "Cache");
+                        counts["Cache"]++;
+                    }
+                }
+
                 SaveCache();
 
-                var unresolved = 0;
+                var summary = new GoodreadsHardcoverRunSummary
+                {
+                    Total = items.Count,
+                    Isbn = counts["ISBN"],
+                    Search = counts["Search"],
+                    OpenLibrary = counts["OpenLibrary"],
+                    AuthorSearch = counts["Author"],
+                    Cache = counts["Cache"],
+                    SearchRequests = searches,
+                    BudgetCapped = budgetCapped
+                };
+
                 for (var i = 0; i < items.Count; i++)
                 {
                     var item = items[i];
@@ -212,12 +290,28 @@ namespace NzbDrone.Core.ImportLists.Goodreads
 
                     if (match == null)
                     {
-                        unresolved++;
-                        _logger.Debug("{0}: unresolved Goodreads item '{1}' by '{2}' (Goodreads id {3}) skipped", listName, item.Book, item.Author, item.EditionGoodreadsId);
+                        string reason;
+                        if (searchedMisses.Contains(i))
+                        {
+                            summary.NoMatch++;
+                            reason = "UNRESOLVED (searched, no match)";
+                        }
+                        else if (knownMisses.Contains(i))
+                        {
+                            summary.CachedMiss++;
+                            reason = "UNRESOLVED (cached miss, retried after 7 days)";
+                        }
+                        else
+                        {
+                            summary.NotAttempted++;
+                            reason = "NOT ATTEMPTED (search budget or API failure; retried next sync)";
+                        }
+
+                        _logger.Debug("{0}: {1} Goodreads item '{2}' by '{3}' (Goodreads id {4}) skipped", listName, reason, item.Book, item.Author, item.EditionGoodreadsId);
 
                         if (dryRun)
                         {
-                            _logger.Info("[DryRun] {0}: UNRESOLVED '{1}' by '{2}' (Goodreads id {3}, ISBN13 {4})", listName, item.Book, item.Author, item.EditionGoodreadsId, item.Isbn13);
+                            _logger.Info("[DryRun] {0}: {1} '{2}' by '{3}' (Goodreads id {4}, ISBN13 {5})", listName, reason, item.Book, item.Author, item.EditionGoodreadsId, item.Isbn13);
                         }
 
                         continue;
@@ -236,21 +330,33 @@ namespace NzbDrone.Core.ImportLists.Goodreads
 
                     if (match.HardcoverBookId.IsNotNullOrWhiteSpace())
                     {
+                        summary.BookLevel++;
                         translated.Book = match.Title.IsNotNullOrWhiteSpace() ? match.Title : item.Book;
                         translated.BookGoodreadsId = match.HardcoverBookId;
+                    }
+                    else
+                    {
+                        summary.AuthorOnly++;
                     }
 
                     if (dryRun)
                     {
-                        var dryRunMessage = $"[DryRun] {listName}: '{item.Book}' by '{item.Author}' (Goodreads id {item.EditionGoodreadsId}) -> Hardcover book {match.HardcoverBookId ?? "(author only)"} '{translated.Book}', author {match.HardcoverAuthorId} '{translated.Author}' via {match.Method}";
+                        var dryRunMessage = $"[DryRun] {listName}: '{item.Book}' by '{item.Author}' (Goodreads id {item.EditionGoodreadsId}) -> Hardcover book {match.HardcoverBookId ?? "(author only, book not found)"} '{translated.Book}', author {match.HardcoverAuthorId} '{translated.Author}' via {match.Method}";
                         _logger.Info(dryRunMessage);
                     }
 
                     output.Add(translated);
                 }
 
-                var summary = $"{listName}: Resolved {output.Count}/{items.Count} Goodreads items to Hardcover IDs (ISBN: {counts["ISBN"]}, Search: {counts["Search"]}, Cache: {counts["Cache"]}, Unresolved: {unresolved})";
-                _logger.Info(dryRun ? summary + " [DryRun: nothing will be added]" : summary);
+                LastSummary = summary;
+
+                if (budgetCapped)
+                {
+                    _logger.Info("{0}: reached the budget of {1} Hardcover search requests this run; {2} items not attempted, they will be resolved on later syncs", listName, SearchBudget, summary.NotAttempted);
+                }
+
+                var line = $"{listName}: Resolved {output.Count}/{items.Count} Goodreads items to Hardcover IDs (ISBN: {summary.Isbn}, Search: {summary.Search}, OpenLibrary: {summary.OpenLibrary}, AuthorSearch: {summary.AuthorSearch}, Cache: {summary.Cache}; Book-level: {summary.BookLevel}, Author-only: {summary.AuthorOnly}; Unresolved: {summary.NoMatch + summary.CachedMiss} (no match: {summary.NoMatch}, cached miss: {summary.CachedMiss}), NotAttempted: {summary.NotAttempted}; search requests: {searches})";
+                _logger.Info(dryRun ? line + " [DryRun: nothing will be added]" : line);
 
                 return dryRun ? new List<ImportListItemInfo>() : output;
             }
@@ -325,10 +431,7 @@ namespace NzbDrone.Core.ImportLists.Goodreads
                 return null;
             }
 
-            var authors = (book?["contributions"] as JArray ?? new JArray())
-                .Select(c => c["author"])
-                .Where(a => a != null && a.Type == JTokenType.Object && a.Value<string>("id") != null)
-                .ToList();
+            var authors = book == null ? new List<JToken>() : Contributors(book);
 
             if (authors.Count == 0)
             {
@@ -373,53 +476,28 @@ namespace NzbDrone.Core.ImportLists.Goodreads
 
             if (title.IsNotNullOrWhiteSpace())
             {
-                searches++;
-                var hits = Search(apiKey, $"{title} {item.Author}", "Book");
-
-                GoodreadsHardcoverMatch best = null;
-                var bestScore = 0.0;
-                var bestUsers = -1;
-
-                foreach (var doc in hits)
+                // Title only first: "title author" free text lets study guides and summaries outrank the real book.
+                foreach (var query in TitleQueries(title))
                 {
-                    var titleScore = GoodreadsHardcoverNameMatcher.TitleScore(title, doc.Value<string>("title"));
-                    if (titleScore < TitleAcceptScore)
+                    searches++;
+                    var byTitle = PickBook(item, title, Search(apiKey, query, "Book"));
+                    if (byTitle != null)
                     {
-                        continue;
-                    }
-
-                    var author = (doc["contributions"] as JArray ?? new JArray())
-                        .Select(c => c["author"])
-                        .Where(a => a != null && a.Type == JTokenType.Object && a.Value<string>("id") != null)
-                        .OrderByDescending(a => GoodreadsHardcoverNameMatcher.NameScore(item.Author, a.Value<string>("name")))
-                        .FirstOrDefault();
-
-                    if (author == null || GoodreadsHardcoverNameMatcher.NameScore(item.Author, author.Value<string>("name")) < AuthorAcceptScore)
-                    {
-                        continue;
-                    }
-
-                    var users = doc.Value<int?>("users_count") ?? 0;
-                    if (titleScore > bestScore || (Math.Abs(titleScore - bestScore) < 0.0001 && users > bestUsers))
-                    {
-                        bestScore = titleScore;
-                        bestUsers = users;
-                        best = new GoodreadsHardcoverMatch
-                        {
-                            HardcoverBookId = doc.Value<string>("id"),
-                            HardcoverAuthorId = author.Value<string>("id"),
-                            AuthorName = author.Value<string>("name"),
-                            Title = doc.Value<string>("title"),
-                            Method = "Search",
-                            Resolved = true,
-                            UpdatedUtc = DateTime.UtcNow
-                        };
+                        return byTitle;
                     }
                 }
 
-                if (best != null)
+                searches++;
+                var byTitleAndAuthor = PickBook(item, title, Search(apiKey, $"{title} {item.Author}", "Book"));
+                if (byTitleAndAuthor != null)
                 {
-                    return best;
+                    return byTitleAndAuthor;
+                }
+
+                var byOpenLibrary = ResolveByOpenLibrary(item, title, apiKey, ref searches);
+                if (byOpenLibrary != null)
+                {
+                    return byOpenLibrary;
                 }
             }
 
@@ -441,10 +519,219 @@ namespace NzbDrone.Core.ImportLists.Goodreads
             {
                 HardcoverAuthorId = bestAuthor.Doc.Value<string>("id"),
                 AuthorName = bestAuthor.Doc.Value<string>("name"),
-                Method = "Search",
+                Method = "Author",
                 Resolved = true,
                 UpdatedUtc = DateTime.UtcNow
             };
+        }
+
+        /// <summary>
+        /// Title-only search queries: the title, then the main title before a colon, then the title without a trailing parenthetical.
+        /// </summary>
+        public static List<string> TitleQueries(string title)
+        {
+            var queries = new List<string>();
+
+            foreach (var candidate in new[] { title, GoodreadsHardcoverNameMatcher.MainTitle(title), GoodreadsHardcoverNameMatcher.StripTrailingParenthetical(title) })
+            {
+                var trimmed = candidate?.Trim();
+                if (trimmed.IsNotNullOrWhiteSpace() && !queries.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                {
+                    queries.Add(trimmed);
+                }
+            }
+
+            return queries;
+        }
+
+        private static GoodreadsHardcoverMatch PickBook(ImportListItemInfo item, string title, List<JToken> hits)
+        {
+            GoodreadsHardcoverMatch best = null;
+            var bestScore = 0.0;
+            var bestUsers = -1;
+
+            foreach (var doc in hits)
+            {
+                var docTitle = doc.Value<string>("title");
+                var titleScore = GoodreadsHardcoverNameMatcher.TitleScore(title, docTitle);
+                if (GoodreadsHardcoverNameMatcher.IsWordPrefix(title, docTitle))
+                {
+                    titleScore = Math.Max(titleScore, WordPrefixTitleScore);
+                }
+
+                if (titleScore < TitleAcceptScore)
+                {
+                    continue;
+                }
+
+                var authors = Contributors(doc);
+                var author = authors
+                    .OrderByDescending(a => GoodreadsHardcoverNameMatcher.NameScore(item.Author, a.Value<string>("name")))
+                    .FirstOrDefault();
+
+                if (author == null)
+                {
+                    continue;
+                }
+
+                if (GoodreadsHardcoverNameMatcher.NameScore(item.Author, author.Value<string>("name")) < AuthorAcceptScore)
+                {
+                    // Exact title plus a contributor with the same surname covers name variants ("Steve" / "Stephen" Kenson).
+                    var sameSurname = authors.FirstOrDefault(a => GoodreadsHardcoverNameMatcher.SameSurname(item.Author, a.Value<string>("name")));
+                    if (titleScore < 0.9999 || sameSurname == null)
+                    {
+                        continue;
+                    }
+
+                    author = sameSurname;
+                }
+
+                var users = doc.Value<int?>("users_count") ?? 0;
+                if (titleScore > bestScore || (Math.Abs(titleScore - bestScore) < 0.0001 && users > bestUsers))
+                {
+                    bestScore = titleScore;
+                    bestUsers = users;
+                    best = new GoodreadsHardcoverMatch
+                    {
+                        HardcoverBookId = doc.Value<string>("id"),
+                        HardcoverAuthorId = author.Value<string>("id"),
+                        AuthorName = author.Value<string>("name"),
+                        Title = docTitle,
+                        Method = "Search",
+                        Resolved = true,
+                        UpdatedUtc = DateTime.UtcNow
+                    };
+                }
+            }
+
+            return best;
+        }
+
+        private static List<JToken> Contributors(JToken doc)
+        {
+            return (doc["contributions"] as JArray ?? new JArray())
+                .Select(c => c["author"])
+                .Where(a => a != null && a.Type == JTokenType.Object && a.Value<string>("id") != null)
+                .ToList();
+        }
+
+        private GoodreadsHardcoverMatch ResolveByOpenLibrary(ImportListItemInfo item, string title, string apiKey, ref int searches)
+        {
+            var isbn13 = new List<string>();
+            var isbn10 = new List<string>();
+
+            foreach (var doc in SearchOpenLibrary(title, item.Author))
+            {
+                if (GoodreadsHardcoverNameMatcher.TitleScore(title, doc.Value<string>("title")) < TitleAcceptScore)
+                {
+                    continue;
+                }
+
+                var names = (doc["author_name"] as JArray ?? new JArray()).Values<string>();
+                if (!names.Any(n => GoodreadsHardcoverNameMatcher.NameScore(item.Author, n) >= AuthorAcceptScore))
+                {
+                    continue;
+                }
+
+                foreach (var raw in (doc["isbn"] as JArray ?? new JArray()).Values<string>())
+                {
+                    var clean13 = CleanIsbn(raw, 13);
+                    if (clean13 != null && isbn13.Count < IsbnBatchSize && !isbn13.Contains(clean13))
+                    {
+                        isbn13.Add(clean13);
+                    }
+
+                    var clean10 = CleanIsbn(raw, 10);
+                    if (clean10 != null && isbn10.Count < IsbnBatchSize && !isbn10.Contains(clean10))
+                    {
+                        isbn10.Add(clean10);
+                    }
+                }
+            }
+
+            var byIsbn13 = MatchOpenLibraryIsbns(item, title, apiKey, "isbn_13", isbn13, ref searches);
+            if (byIsbn13 != null)
+            {
+                return byIsbn13;
+            }
+
+            return MatchOpenLibraryIsbns(item, title, apiKey, "isbn_10", isbn10, ref searches);
+        }
+
+        private GoodreadsHardcoverMatch MatchOpenLibraryIsbns(ImportListItemInfo item, string title, string apiKey, string field, List<string> isbns, ref int searches)
+        {
+            if (isbns.Count == 0)
+            {
+                return null;
+            }
+
+            searches++;
+            var data = PostGraphQl(apiKey, string.Format(EditionsQuery, field), new { isbns });
+            var editions = data?["editions"] as JArray ?? new JArray();
+
+            var best = editions
+                .Select(edition => MatchFromEdition(item, edition))
+                .Where(m => m != null && GoodreadsHardcoverNameMatcher.TitleScore(title, m.Title) >= TitleAcceptScore)
+                .GroupBy(m => m.HardcoverBookId)
+                .OrderByDescending(g => GoodreadsHardcoverNameMatcher.TitleScore(title, g.First().Title))
+                .ThenByDescending(g => g.Count())
+                .Select(g => g.First())
+                .FirstOrDefault();
+
+            if (best != null)
+            {
+                best.Method = "OpenLibrary";
+            }
+
+            return best;
+        }
+
+        private List<JToken> SearchOpenLibrary(string title, string author)
+        {
+            var request = new HttpRequestBuilder(OpenLibraryEndpoint)
+                .AddQueryParam("title", title)
+                .AddQueryParam("author", author)
+                .AddQueryParam("fields", "title,author_name,isbn")
+                .AddQueryParam("limit", OpenLibraryResultLimit)
+                .Accept(HttpAccept.Json)
+                .SetHeader("User-Agent", OpenLibraryUserAgent)
+                .Build();
+
+            request.RateLimit = OpenLibraryRateLimit;
+            request.RateLimitKey = "openlibrary.org";
+            request.SuppressHttpError = true;
+
+            for (var attempt = 1; attempt <= OpenLibraryMaxAttempts; attempt++)
+            {
+                try
+                {
+                    OpenLibraryRequestCount++;
+                    var response = _httpClient.Execute(request);
+
+                    if ((int)response.StatusCode == 429 && attempt < OpenLibraryMaxAttempts)
+                    {
+                        var retryAfter = new TooManyRequestsException(request, response).RetryAfter;
+                        Sleep(retryAfter > TimeSpan.Zero ? retryAfter : TimeSpan.FromSeconds(5));
+                        continue;
+                    }
+
+                    if (response.HasHttpError)
+                    {
+                        _logger.Debug("Open Library returned {0} for '{1}'; skipping the ISBN fallback for this item", response.StatusCode, title);
+                        return new List<JToken>();
+                    }
+
+                    var json = JObject.Parse(response.Content);
+                    return (json["docs"] as JArray ?? new JArray()).Where(d => d.Type == JTokenType.Object).ToList();
+                }
+                catch (Exception ex)
+                {
+                    _logger.Debug(ex, "Open Library search failed for '{0}'; skipping the ISBN fallback for this item", title);
+                    return new List<JToken>();
+                }
+            }
+
+            return new List<JToken>();
         }
 
         private List<JToken> Search(string apiKey, string query, string type)

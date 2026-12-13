@@ -15,6 +15,7 @@ namespace NzbDrone.Core.ImportLists.Goodreads
         private static readonly HashSet<string> NameSuffixes = new HashSet<string> { "jr", "sr", "ii", "iii", "iv", "dr", "mr", "mrs", "ms", "phd" };
         private static readonly HashSet<string> LeadingArticles = new HashSet<string> { "the", "a", "an" };
 
+        private static readonly Regex TrailingParentheticalRegex = new Regex(@"\s*\([^()]*\)\s*$", RegexOptions.Compiled);
         private static readonly Regex SeriesSuffixRegex = new Regex(@"\s*\((?=[^()]*#)[^()]*\)\s*$", RegexOptions.Compiled);
         private static readonly Regex NonAlphaNumRegex = new Regex(@"[^a-z0-9 ]", RegexOptions.Compiled);
         private static readonly Regex NamePunctuationRegex = new Regex(@"[.\-']", RegexOptions.Compiled);
@@ -213,11 +214,61 @@ namespace NzbDrone.Core.ImportLists.Goodreads
             return Math.Round(best, 3);
         }
 
-        private static string MainTitle(string title)
+        /// <summary>
+        /// The part of a title before a subtitle colon, e.g. "Snow Crash: A Novel" -> "Snow Crash".
+        /// </summary>
+        public static string MainTitle(string title)
         {
             var stripped = StripSeriesSuffix(title ?? string.Empty);
             var colon = stripped.IndexOf(':');
             return colon > 0 ? stripped.Substring(0, colon) : stripped;
+        }
+
+        /// <summary>
+        /// Removes one trailing parenthetical of any kind, e.g. "Just Another Judgement Day (in the Nightside)".
+        /// </summary>
+        public static string StripTrailingParenthetical(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return title;
+            }
+
+            var cleaned = TrailingParentheticalRegex.Replace(title.Trim(), string.Empty).Trim();
+            return cleaned.Length > 0 ? cleaned : title.Trim();
+        }
+
+        public static string Surname(string name)
+        {
+            var tokens = NormalizeName(name).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return tokens.Length > 0 ? tokens[tokens.Length - 1] : string.Empty;
+        }
+
+        public static bool SameSurname(string a, string b)
+        {
+            var sa = Surname(a);
+            return sa.Length > 1 && sa == Surname(b);
+        }
+
+        /// <summary>
+        /// True when the shorter normalized title (at least three words) is a word-boundary prefix of the longer one,
+        /// e.g. "Just Another Judgement Day" and "Just Another Judgement Day (in the Nightside)". Short titles never qualify,
+        /// so "Dune" does not match "Dune Messiah".
+        /// </summary>
+        public static bool IsWordPrefix(string a, string b)
+        {
+            var na = NormalizeTitle(a);
+            var nb = NormalizeTitle(b);
+
+            if (na.Length == 0 || nb.Length == 0 || na == nb)
+            {
+                return false;
+            }
+
+            var shorter = na.Length < nb.Length ? na : nb;
+            var longer = na.Length < nb.Length ? nb : na;
+
+            return shorter.Split(' ').Length >= 3 && longer.StartsWith(shorter + " ", StringComparison.Ordinal);
         }
 
         /// <summary>
