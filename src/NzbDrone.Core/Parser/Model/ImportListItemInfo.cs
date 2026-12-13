@@ -11,6 +11,8 @@ namespace NzbDrone.Core.Parser.Model
         public string Book { get; set; }
         public string BookGoodreadsId { get; set; }
         public string EditionGoodreadsId { get; set; }
+        public string Isbn { get; set; }
+        public string Isbn13 { get; set; }
         public DateTime ReleaseDate { get; set; }
 
         public override string ToString()
