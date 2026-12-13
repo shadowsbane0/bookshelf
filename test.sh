@@ -56,6 +56,13 @@ else
   exit 2
 fi
 
+# Exclude upstream live-network metadata fixtures that call api.bookinfo.pro / Goodreads
+# directly and fail with HTTP 403/429/500 (upstream rreading-glasses #616). Everything else,
+# including all ImportListTests, still runs and is enforced.
+WHERE="$WHERE&FullyQualifiedName!~NzbDrone.Core.Test.MetadataSource.Goodreads.BookInfoProxyFixture."
+WHERE="$WHERE&FullyQualifiedName!~NzbDrone.Core.Test.MetadataSource.Goodreads.BookInfoProxySearchFixture."
+WHERE="$WHERE&FullyQualifiedName!~NzbDrone.Core.Test.MetadataSource.Goodreads.GoodreadsProxySearchFixture."
+
 for i in "${FILES[@]}";
   do ASSEMBLIES="$ASSEMBLIES $TEST_DIR/$i"
 done
