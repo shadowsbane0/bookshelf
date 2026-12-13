@@ -14,13 +14,17 @@ namespace NzbDrone.Core.ImportLists.Goodreads
 {
     public class GoodreadsBookshelf : GoodreadsImportListBase<GoodreadsBookshelfImportListSettings>
     {
+        private readonly IGoodreadsHardcoverResolver _hardcoverResolver;
+
         public GoodreadsBookshelf(IImportListStatusService importListStatusService,
                                   IConfigService configService,
                                   IParsingService parsingService,
                                   IHttpClient httpClient,
+                                  IGoodreadsHardcoverResolver hardcoverResolver,
                                   Logger logger)
         : base(importListStatusService, configService, parsingService, httpClient, logger)
         {
+            _hardcoverResolver = hardcoverResolver;
         }
 
         public override string Name => "Goodreads Bookshelves";
@@ -28,7 +32,16 @@ namespace NzbDrone.Core.ImportLists.Goodreads
 
         public override IList<ImportListItemInfo> Fetch()
         {
-            return CleanupListItems(Settings.BookshelfIds.SelectMany(x => Fetch(x)).ToList());
+            var items = CleanupListItems(Settings.BookshelfIds.SelectMany(x => Fetch(x)).ToList());
+
+            if (!_hardcoverResolver.IsHardcoverMode)
+            {
+                return items;
+            }
+
+            // Hardcover metadata does not understand Goodreads IDs: translate to Hardcover book/author IDs
+            // (the same fields HardcoverImportParser fills) so ImportListSyncService skips the Goodreads lookup.
+            return _hardcoverResolver.TranslateToHardcover(items, Settings.HardcoverApiKey, Settings.DryRun, Definition?.Name ?? Name);
         }
 
         public IList<ImportListItemInfo> Fetch(string shelf)
@@ -52,7 +65,9 @@ namespace NzbDrone.Core.ImportLists.Goodreads
             {
                 Author = x.Book.Authors.First().Name.CleanSpaces(),
                 Book = x.Book.TitleWithoutSeries.CleanSpaces(),
-                EditionGoodreadsId = x.Book.Id.ToString()
+                EditionGoodreadsId = x.Book.Id.ToString(),
+                Isbn = x.Book.Isbn.IsNotNullOrWhiteSpace() ? x.Book.Isbn.Trim() : null,
+                Isbn13 = x.Book.Isbn13.IsNotNullOrWhiteSpace() ? x.Book.Isbn13.Trim() : null
             }).ToList();
         }
 
