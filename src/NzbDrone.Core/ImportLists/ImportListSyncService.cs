@@ -424,7 +424,10 @@ namespace NzbDrone.Core.ImportLists
                 {
                     SearchForMissingBooks = importList.ShouldSearch,
                     Monitored = monitored,
-                    Monitor = monitored ? MonitorTypes.All : MonitorTypes.None
+
+                    // A specific-book list only monitors the books it names (added to BooksToMonitor by
+                    // ProcessBookReport). An author-only item must not monitor the author's whole catalogue.
+                    Monitor = importList.ShouldMonitor == ImportListMonitorType.EntireAuthor ? MonitorTypes.All : MonitorTypes.None
                 }
             };
 

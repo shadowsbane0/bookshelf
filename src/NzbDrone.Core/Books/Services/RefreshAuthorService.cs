@@ -113,7 +113,20 @@ namespace NzbDrone.Core.Books
 
         protected override bool ShouldDelete(Author local)
         {
-            return !_mediaFileService.GetFilesByAuthor(local.Id).Any();
+            if (_mediaFileService.GetFilesByAuthor(local.Id).Any())
+            {
+                return false;
+            }
+
+            // Don't silently drop an author the user asked for (e.g. a specific book from an import list)
+            // just because the metadata source no longer knows this author id.
+            if (_bookService.GetBooksByAuthor(local.Id).Any(x => x.Monitored))
+            {
+                _logger.Warn("Author {0} not found in metadata but has monitored books, keeping it", local);
+                return false;
+            }
+
+            return true;
         }
 
         protected override void LogProgress(Author local)

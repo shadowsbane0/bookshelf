@@ -4,6 +4,7 @@ using System.Linq;
 using FluentValidation;
 using FluentValidation.Results;
 using NLog;
+using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.MetadataSource;
@@ -103,7 +104,9 @@ namespace NzbDrone.Core.Books
 
         private Book AddSkyhookData(Book newBook)
         {
-            var editionId = newBook.Editions.Value.Single(x => x.Monitored).ForeignEditionId;
+            // Import lists that resolve to a work id only (e.g. the Goodreads-to-Hardcover bridge)
+            // don't supply an edition, so the requested edition is optional.
+            var editionId = newBook.Editions?.Value?.SingleOrDefault(x => x.Monitored)?.ForeignEditionId;
 
             Tuple<string, Book, List<AuthorMetadata>> tuple = null;
             try
@@ -123,14 +126,53 @@ namespace NzbDrone.Core.Books
             newBook.UseMetadataFrom(tuple.Item2);
             newBook.Added = DateTime.UtcNow;
 
-            newBook.Editions = tuple.Item2.Editions.Value;
+            var editions = tuple.Item2.Editions?.Value ?? new List<Edition>();
+            var selected = SelectEdition(editions, editionId);
+
+            if (selected == null)
+            {
+                _logger.Error("Book with Foreign Id {0} has no editions in the metadata source", newBook.ForeignBookId);
+
+                throw new ValidationException(new List<ValidationFailure>
+                                              {
+                                                  new ValidationFailure("ForeignBookId", "The metadata source returned no editions for this book", newBook.ForeignBookId)
+                                              });
+            }
+
+            if (editionId.IsNotNullOrWhiteSpace() && selected.ForeignEditionId != editionId)
+            {
+                _logger.Debug("Edition {0} not found for book {1}, using edition {2} instead", editionId, newBook.ForeignBookId, selected.ForeignEditionId);
+            }
+
+            newBook.Editions = editions;
             newBook.Editions.Value.ForEach(x => x.Monitored = false);
-            newBook.Editions.Value.Single(x => x.ForeignEditionId == editionId).Monitored = true;
+            selected.Monitored = true;
 
             var metadata = tuple.Item3.FirstOrDefault(x => x.ForeignAuthorId == tuple.Item1);
             newBook.AuthorMetadata = metadata;
 
             return newBook;
+        }
+
+        public static Edition SelectEdition(List<Edition> editions, string requestedEditionId)
+        {
+            if (editions == null || !editions.Any())
+            {
+                return null;
+            }
+
+            if (requestedEditionId.IsNotNullOrWhiteSpace())
+            {
+                var requested = editions.FirstOrDefault(x => x.ForeignEditionId == requestedEditionId);
+                if (requested != null)
+                {
+                    return requested;
+                }
+            }
+
+            // Fall back to the edition the metadata source picked, then the most popular one
+            return editions.FirstOrDefault(x => x.Monitored) ??
+                   editions.OrderByDescending(x => x.Ratings?.Popularity ?? 0).First();
         }
     }
 }
