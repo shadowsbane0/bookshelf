@@ -26,6 +26,8 @@ namespace NzbDrone.Core.Test.ImportListTests
         private List<string> _authHeaders;
         private List<TimeSpan> _sleeps;
         private Func<JObject, HttpRequest, HttpResponse> _responder;
+        private Func<HttpRequest, HttpResponse> _openLibraryResponder;
+        private List<string> _openLibraryRequests;
         private Dictionary<string, string> _env;
 
         [SetUp]
@@ -34,6 +36,8 @@ namespace NzbDrone.Core.Test.ImportListTests
             _requestBodies = new List<string>();
             _authHeaders = new List<string>();
             _sleeps = new List<TimeSpan>();
+            _openLibraryRequests = new List<string>();
+            _openLibraryResponder = request => Json(request, new { docs = new object[0] });
             _env = new Dictionary<string, string> { { "HARDCOVER", "true" } };
             _responder = (body, request) => Json(request, new { data = new { editions = new object[0], search = new { results = new { hits = new object[0] } } } });
 
@@ -43,6 +47,12 @@ namespace NzbDrone.Core.Test.ImportListTests
                 .Setup(x => x.Execute(It.IsAny<HttpRequest>()))
                 .Returns<HttpRequest>(request =>
                 {
+                    if (request.Url.FullUri.StartsWith(GoodreadsHardcoverResolver.DefaultOpenLibraryEndpoint))
+                    {
+                        _openLibraryRequests.Add(request.Url.FullUri);
+                        return _openLibraryResponder(request);
+                    }
+
                     var body = Encoding.UTF8.GetString(request.ContentData);
                     _requestBodies.Add(body);
                     _authHeaders.Add(request.Headers.GetSingleValue("Authorization"));
@@ -108,6 +118,22 @@ namespace NzbDrone.Core.Test.ImportListTests
         private static List<string> Isbns(JObject body)
         {
             return body["variables"]["isbns"].Values<string>().ToList();
+        }
+
+        private static object BookSearch(params object[] hits)
+        {
+            return new { data = new { search = new { results = new { hits } } } };
+        }
+
+        private static List<string> BookQueries(IEnumerable<string> bodies)
+        {
+            return bodies.Select(b => JObject.Parse(b)).Where(b => Field(b) == "Book").Select(b => b["variables"].Value<string>("q")).ToList();
+        }
+
+        private void WriteCache(string key, GoodreadsHardcoverMatch match)
+        {
+            var cache = new Dictionary<string, GoodreadsHardcoverMatch> { { key, match } };
+            File.WriteAllText(Path.Combine(TempFolder, GoodreadsHardcoverResolver.CacheFileName), JsonConvert.SerializeObject(cache));
         }
 
         private static ImportListItemInfo Item(string title, string author, string grId = null, string isbn13 = null, string isbn10 = null)
@@ -204,7 +230,8 @@ namespace NzbDrone.Core.Test.ImportListTests
             result[0].AuthorGoodreadsId.Should().Be("151072");
 
             var search = JObject.Parse(_requestBodies.Last());
-            search["variables"].Value<string>("q").Should().Be("The Eye of the World Robert Jordan");
+            search["variables"].Value<string>("q").Should().Be("The Eye of the World");
+            BookQueries(_requestBodies).Should().HaveCount(1);
         }
 
         [Test]
@@ -240,6 +267,10 @@ namespace NzbDrone.Core.Test.ImportListTests
             result[0].AuthorGoodreadsId.Should().Be("236096");
             result[0].BookGoodreadsId.Should().BeNull();
             result[0].Book.Should().BeNull();
+            Subject.LastSummary.AuthorOnly.Should().Be(1);
+            Subject.LastSummary.BookLevel.Should().Be(0);
+            Subject.LastSummary.AuthorSearch.Should().Be(1);
+            Subject.LastSummary.Search.Should().Be(0);
         }
 
         [Test]
@@ -270,10 +301,222 @@ namespace NzbDrone.Core.Test.ImportListTests
 
             Subject.TranslateToHardcover(items, "key", false, "GR").Should().BeEmpty();
             var callsAfterFirst = _requestBodies.Count;
-            callsAfterFirst.Should().Be(2); // book search + author search (no ISBN)
+            callsAfterFirst.Should().Be(3); // title-only search + title/author search + author search (no ISBN)
+            _openLibraryRequests.Should().HaveCount(1);
+            Subject.LastSummary.NoMatch.Should().Be(1);
 
             Subject.TranslateToHardcover(items, "key", false, "GR").Should().BeEmpty();
             _requestBodies.Count.Should().Be(callsAfterFirst);
+            Subject.LastSummary.CachedMiss.Should().Be(1);
+            Subject.LastSummary.NoMatch.Should().Be(0);
+        }
+
+        [Test]
+        public void should_search_title_only_so_study_guides_do_not_hide_the_book()
+        {
+            _responder = (body, req) =>
+            {
+                if (Field(body) != "Book")
+                {
+                    return Json(req, new { data = new { editions = new object[0] } });
+                }
+
+                var guide = BookHit(1, "The Maltese Falcon: Study Guide", 3, (2, "SuperSummary"));
+                return body["variables"].Value<string>("q") == "The Maltese Falcon"
+                    ? Json(req, BookSearch(guide, BookHit(18510, "The Maltese Falcon", 760, (3, "Dashiell Hammett"))))
+                    : Json(req, BookSearch(guide));
+            };
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("The Maltese Falcon", "Dashiell Hammett", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.BookGoodreadsId == "18510" && x.AuthorGoodreadsId == "3");
+            BookQueries(_requestBodies).Should().Equal("The Maltese Falcon");
+            _requestBodies.Should().OnlyContain(b => b.Contains("per_page: 20"));
+        }
+
+        [Test]
+        public void should_retry_book_search_with_main_title_before_colon()
+        {
+            _responder = (body, req) => Field(body) == "Book" && body["variables"].Value<string>("q") == "Snow Crash"
+                ? Json(req, BookSearch(BookHit(830, "Snow Crash", 5000, (9, "Neal Stephenson"))))
+                : Json(req, BookSearch());
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Snow Crash: A Novel", "Neal Stephenson", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.BookGoodreadsId == "830");
+            BookQueries(_requestBodies).Should().Equal("Snow Crash: A Novel", "Snow Crash");
+            Subject.LastSummary.Search.Should().Be(1);
+        }
+
+        [Test]
+        public void should_accept_exact_title_when_contributor_shares_surname()
+        {
+            _responder = (body, req) => Field(body) == "Book"
+                ? Json(req, BookSearch(BookHit(44, "The Expanse Roleplaying Game", 30, (45, "Stephen Kenson"))))
+                : Json(req, BookSearch());
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("The Expanse Roleplaying Game", "Steve Kenson", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.BookGoodreadsId == "44" && x.AuthorGoodreadsId == "45");
+        }
+
+        [Test]
+        public void should_not_accept_exact_title_by_a_different_author()
+        {
+            _responder = (body, req) => Field(body) == "Book"
+                ? Json(req, BookSearch(BookHit(50, "Leviathan", 9000, (51, "Thomas Hobbes"))))
+                : Json(req, BookSearch());
+
+            Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Leviathan", "Scott Westerfeld", "1") }, "key", false, "GR").Should().BeEmpty();
+            Subject.LastSummary.NoMatch.Should().Be(1);
+        }
+
+        [Test]
+        public void should_fall_back_to_open_library_isbns_then_hardcover_editions()
+        {
+            _openLibraryResponder = req => Json(req, new
+            {
+                docs = new object[]
+                {
+                    new { title = "Cheaper by the Dozen", author_name = new[] { "Frank B. Gilbreth Jr." }, isbn = new[] { "9780060084608", "0060084600" } },
+                    new { title = "Cheaper by the Dozen Study Guide", author_name = new[] { "Someone Else" }, isbn = new[] { "9789999999999" } }
+                }
+            });
+
+            _responder = (body, req) =>
+            {
+                if (Field(body) == "isbn_13")
+                {
+                    Isbns(body).Should().Equal("9780060084608");
+                    return Json(req, new { data = new { editions = new[] { Edition("9780060084608", null, 5, 248881, "Cheaper by the Dozen", (77, "Frank B. Gilbreth Jr.")) } } });
+                }
+
+                return Json(req, BookSearch());
+            };
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Cheaper by the Dozen", "Frank B. Gilbreth Jr.", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.BookGoodreadsId == "248881" && x.AuthorGoodreadsId == "77");
+            _openLibraryRequests.Should().ContainSingle();
+            _openLibraryRequests[0].Should().Contain("title=Cheaper").And.Contain("fields=title");
+            Subject.LastSummary.OpenLibrary.Should().Be(1);
+            Subject.LastSummary.BookLevel.Should().Be(1);
+            File.ReadAllText(Path.Combine(TempFolder, GoodreadsHardcoverResolver.CacheFileName)).Should().Contain("OpenLibrary");
+        }
+
+        [Test]
+        public void should_send_open_library_requests_throttled_with_user_agent()
+        {
+            HttpRequest captured = null;
+            _openLibraryResponder = req =>
+            {
+                captured = req;
+                return Json(req, new { docs = new object[0] });
+            };
+
+            Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Nothing Here", "Benjamin Hirst", "1") }, "key", false, "GR");
+
+            captured.Should().NotBeNull();
+            captured.RateLimit.Should().BeGreaterOrEqualTo(TimeSpan.FromSeconds(1));
+            captured.RateLimitKey.Should().Be("openlibrary.org");
+            captured.Headers.GetSingleValue("User-Agent").Should().Contain("Bookshelf");
+            captured.Headers.GetSingleValue("Authorization").Should().BeNull();
+        }
+
+        [Test]
+        public void should_retry_misses_after_seven_day_negative_cache_expires()
+        {
+            var items = new List<ImportListItemInfo> { Item("Nothing", "Benjamin Hirst", "42") };
+            Subject.TranslateToHardcover(items, "key", false, "GR").Should().BeEmpty();
+            var calls = _requestBodies.Count;
+
+            var cachePath = Path.Combine(TempFolder, GoodreadsHardcoverResolver.CacheFileName);
+            var cache = JsonConvert.DeserializeObject<Dictionary<string, GoodreadsHardcoverMatch>>(File.ReadAllText(cachePath));
+            cache.Values.Should().OnlyContain(x => !x.Resolved);
+            foreach (var entry in cache.Values)
+            {
+                entry.UpdatedUtc = DateTime.UtcNow.AddDays(-8);
+            }
+
+            File.WriteAllText(cachePath, JsonConvert.SerializeObject(cache));
+
+            var fresh = new GoodreadsHardcoverResolver(Mocker.Resolve<IHttpClient>(), Mocker.Resolve<IAppFolderInfo>(), LogManager.GetLogger("test"));
+            fresh.TranslateToHardcover(items, "key", false, "GR").Should().BeEmpty();
+
+            _requestBodies.Count.Should().Be(calls * 2);
+            fresh.LastSummary.NoMatch.Should().Be(1);
+        }
+
+        [Test]
+        public void should_keep_fresh_author_only_cache_entries_without_api_calls()
+        {
+            WriteCache("gr:1", new GoodreadsHardcoverMatch { HardcoverAuthorId = "9", AuthorName = "Neal Stephenson", Method = "Author", Resolved = true, UpdatedUtc = DateTime.UtcNow.AddDays(-1) });
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Snow Crash", "Neal Stephenson", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.AuthorGoodreadsId == "9" && x.BookGoodreadsId == null);
+            _requestBodies.Should().BeEmpty();
+            Subject.LastSummary.AuthorOnly.Should().Be(1);
+        }
+
+        [Test]
+        public void should_retry_book_search_for_week_old_author_only_cache_entries()
+        {
+            WriteCache("gr:1", new GoodreadsHardcoverMatch { HardcoverAuthorId = "9", AuthorName = "Neal Stephenson", Method = "Search", Resolved = true, UpdatedUtc = DateTime.UtcNow.AddDays(-8) });
+
+            _responder = (body, req) => Field(body) == "Book"
+                ? Json(req, BookSearch(BookHit(830, "Snow Crash", 5000, (9, "Neal Stephenson"))))
+                : Json(req, BookSearch());
+
+            var result = Subject.TranslateToHardcover(new List<ImportListItemInfo> { Item("Snow Crash", "Neal Stephenson", "1") }, "key", false, "GR");
+
+            result.Should().ContainSingle(x => x.BookGoodreadsId == "830" && x.AuthorGoodreadsId == "9");
+            Subject.LastSummary.BookLevel.Should().Be(1);
+            Subject.LastSummary.Search.Should().Be(1);
+        }
+
+        [Test]
+        public void should_report_items_beyond_search_budget_as_not_attempted()
+        {
+            Subject.SearchBudget = 3;
+            var items = new List<ImportListItemInfo> { Item("Nothing One", "Benjamin Hirst", "1"), Item("Nothing Two", "Benjamin Hirst", "2"), Item("Nothing Three", "Benjamin Hirst", "3") };
+
+            Subject.TranslateToHardcover(items, "key", true, "GR").Should().BeEmpty();
+
+            _requestBodies.Should().HaveCount(3);
+            Subject.LastSummary.BudgetCapped.Should().BeTrue();
+            Subject.LastSummary.NoMatch.Should().Be(1);
+            Subject.LastSummary.NotAttempted.Should().Be(2);
+
+            Subject.SearchBudget = GoodreadsHardcoverResolver.MaxSearchRequestsPerRun;
+            Subject.TranslateToHardcover(items, "key", true, "GR");
+
+            Subject.LastSummary.BudgetCapped.Should().BeFalse();
+            Subject.LastSummary.CachedMiss.Should().Be(1);
+            Subject.LastSummary.NoMatch.Should().Be(2);
+            Subject.LastSummary.NotAttempted.Should().Be(0);
+        }
+
+        [Test]
+        public void search_budget_should_cover_a_full_shelf()
+        {
+            GoodreadsHardcoverResolver.MaxSearchRequestsPerRun.Should().BeGreaterOrEqualTo(1500);
+        }
+
+        [Test]
+        public void should_build_title_queries_with_main_title_and_parenthetical_retries()
+        {
+            GoodreadsHardcoverResolver.TitleQueries("The Maltese Falcon").Should().Equal("The Maltese Falcon");
+            GoodreadsHardcoverResolver.TitleQueries("Snow Crash: A Novel").Should().Equal("Snow Crash: A Novel", "Snow Crash");
+            GoodreadsHardcoverResolver.TitleQueries("Just Another Judgement Day (in the Nightside)").Should().Equal("Just Another Judgement Day (in the Nightside)", "Just Another Judgement Day");
+        }
+
+        [TestCase("Just Another Judgement Day", "Just Another Judgement Day (in the Nightside)", true)]
+        [TestCase("Dune", "Dune Messiah", false)]
+        [TestCase("The Eye of the World", "The Eye of the World", false)]
+        public void should_detect_word_prefix_titles(string a, string b, bool expected)
+        {
+            GoodreadsHardcoverNameMatcher.IsWordPrefix(a, b).Should().Be(expected);
         }
 
         [Test]
