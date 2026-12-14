@@ -210,5 +210,77 @@ namespace NzbDrone.Core.Test.MusicTests
             AddBookService.SelectEdition(new List<Edition>(), "x").Should().BeNull();
             AddBookService.SelectEdition(null, null).Should().BeNull();
         }
+
+        [Test]
+        public void should_reuse_existing_edition_rows_when_book_already_exists()
+        {
+            var newBook = BookToAdd("edition", "book", "author");
+            GivenBookWithEditions("book", new List<Edition> { MakeEdition("edition", true, 4, 100) });
+            GivenValidPath();
+
+            var dbBook = new Book { Id = 42, ForeignBookId = "book", Monitored = false, AddOptions = null };
+            Mocker.GetMock<IBookService>()
+                .Setup(s => s.FindById(It.IsAny<string>()))
+                .Returns(dbBook);
+
+            Mocker.GetMock<IEditionService>()
+                .Setup(s => s.GetEditionByForeignEditionId("edition"))
+                .Returns(new Edition { Id = 7, BookId = 42, ForeignEditionId = "edition" });
+
+            Mocker.GetMock<IBookService>()
+                .Setup(s => s.AddBook(It.IsAny<Book>(), It.IsAny<bool>()))
+                .Returns<Book, bool>((b, _) => b);
+
+            var book = Subject.AddBook(newBook);
+
+            book.Id.Should().Be(42);
+            book.AddOptions.Should().NotBeNull();
+            book.Editions.Value.Should().OnlyContain(e => e.Id == 7 && e.BookId == 42);
+        }
+
+        [Test]
+        public void should_reuse_existing_author_found_by_requested_id()
+        {
+            var newBook = BookToAdd("edition", "book", "requested-author");
+            newBook.Author = new Author { Metadata = new AuthorMetadata { ForeignAuthorId = "requested-author" } };
+            GivenValidBook("book", "edition");
+            GivenValidPath();
+
+            var existing = Builder<Author>.CreateNew().With(a => a.Id = 5).With(a => a.Metadata = Builder<AuthorMetadata>.CreateNew().Build()).Build();
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.FindById("requested-author"))
+                .Returns(existing);
+
+            Mocker.GetMock<IBookService>()
+                .Setup(s => s.AddBook(It.IsAny<Book>(), It.IsAny<bool>()))
+                .Returns<Book, bool>((b, _) => b);
+
+            var book = Subject.AddBook(newBook);
+
+            book.AuthorMetadataId.Should().Be(existing.AuthorMetadataId);
+            Mocker.GetMock<IAddAuthorService>()
+                .Verify(s => s.AddAuthor(It.IsAny<Author>(), It.IsAny<bool>()), Times.Never());
+        }
+
+        [Test]
+        public void should_throw_clear_error_when_metadata_has_no_author()
+        {
+            var newBook = BookToAdd("edition", "book", "author");
+            GivenValidBook("book", "edition");
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Setup(s => s.GetBookInfo("book"))
+                .Returns(Tuple.Create("author", _fakeBook, new List<AuthorMetadata>()));
+
+            Assert.Throws<ValidationException>(() => Subject.AddBook(newBook));
+
+            ExceptionVerification.ExpectedErrors(1);
+        }
+
+        [Test]
+        public void should_throw_argument_null_for_null_book()
+        {
+            Assert.Throws<ArgumentNullException>(() => Subject.AddBook(null));
+        }
     }
 }

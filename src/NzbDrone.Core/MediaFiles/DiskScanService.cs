@@ -112,7 +112,7 @@ namespace NzbDrone.Core.MediaFiles
                     if (!_diskProvider.FolderExists(rootFolder.Path))
                     {
                         _logger.Warn("Authors' root folder ({0}) doesn't exist.", rootFolder.Path);
-                        var skippedAuthors = _authorService.GetAuthors(authorIds);
+                        var skippedAuthors = GetExistingAuthors(authorIds);
                         skippedAuthors.ForEach(x => _eventAggregator.PublishEvent(new AuthorScanSkippedEvent(x, AuthorScanSkippedReason.RootFolderDoesNotExist)));
                         return;
                     }
@@ -120,7 +120,7 @@ namespace NzbDrone.Core.MediaFiles
                     if (_diskProvider.FolderEmpty(rootFolder.Path))
                     {
                         _logger.Warn("Authors' root folder ({0}) is empty.", rootFolder.Path);
-                        var skippedAuthors = _authorService.GetAuthors(authorIds);
+                        var skippedAuthors = GetExistingAuthors(authorIds);
                         skippedAuthors.ForEach(x => _eventAggregator.PublishEvent(new AuthorScanSkippedEvent(x, AuthorScanSkippedReason.RootFolderIsEmpty)));
                         return;
                     }
@@ -224,7 +224,9 @@ namespace NzbDrone.Core.MediaFiles
 
             _logger.Debug($"Updated info for {updatedFiles.Count} known files");
 
-            var authors = _authorService.GetAuthors(authorIds);
+            // Always finish the scan for every author that still exists, even when the folder was empty
+            // or an author was deleted meanwhile, so pending post-add actions (BooksToMonitor) are applied.
+            var authors = GetExistingAuthors(authorIds);
             foreach (var author in authors)
             {
                 CompletedScanning(author);
@@ -232,6 +234,27 @@ namespace NzbDrone.Core.MediaFiles
 
             importStopwatch.Stop();
             _logger.Debug("Book import complete for:\n{0} [{1}]", folders.ConcatToString("\n"), importStopwatch.Elapsed);
+        }
+
+        private List<Author> GetExistingAuthors(List<int> authorIds)
+        {
+            if (authorIds == null || !authorIds.Any())
+            {
+                return new List<Author>();
+            }
+
+            try
+            {
+                return _authorService.GetAuthors(authorIds);
+            }
+            catch (ApplicationException)
+            {
+                // Bulk get throws when some ids no longer exist (author deleted after the rescan was queued)
+                var wanted = authorIds.ToHashSet();
+                var existing = _authorService.GetAllAuthors().Where(x => wanted.Contains(x.Id)).ToList();
+                _logger.Warn("{0} of {1} authors queued for scanning no longer exist, continuing with the rest", authorIds.Count - existing.Count, authorIds.Count);
+                return existing;
+            }
         }
 
         private void CleanMediaFiles(string folder, List<string> mediaFileList)

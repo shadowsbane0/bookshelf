@@ -49,6 +49,15 @@ namespace NzbDrone.Core.Books
             Ensure.That(newAuthor, () => newAuthor).IsNotNull();
 
             newAuthor = AddSkyhookData(newAuthor);
+
+            // The metadata source may redirect to a canonical author id that is already in the library
+            var existing = _authorService.FindById(newAuthor.Metadata.Value.ForeignAuthorId);
+            if (existing != null)
+            {
+                _logger.Info("Author {0} already exists, using it instead of adding a duplicate", existing);
+                return existing;
+            }
+
             newAuthor = SetPropertiesAndValidate(newAuthor);
 
             _logger.Info("Adding Author {0} Path: [{1}]", newAuthor, newAuthor.Path);
@@ -71,6 +80,14 @@ namespace NzbDrone.Core.Books
                 try
                 {
                     var author = AddSkyhookData(s);
+
+                    var canonicalId = author.Metadata.Value.ForeignAuthorId;
+                    if (_authorService.FindById(canonicalId) != null || authorsToAdd.Any(x => x.Metadata.Value.ForeignAuthorId == canonicalId))
+                    {
+                        _logger.Debug("Author {0} already exists or is already being added, skipping duplicate", canonicalId);
+                        continue;
+                    }
+
                     author = SetPropertiesAndValidate(author);
                     author.Added = added;
                     authorsToAdd.Add(author);

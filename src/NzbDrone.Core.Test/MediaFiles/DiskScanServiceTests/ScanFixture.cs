@@ -14,6 +14,8 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.BookImport;
+using NzbDrone.Core.MediaFiles.Events;
+using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RootFolders;
@@ -559,6 +561,65 @@ namespace NzbDrone.Core.Test.MediaFiles.DiskScanServiceTests
                                           l[0].Quality.Equals(localTrack.Quality) &&
                                           l[0].MediaInfo.AudioFormat == localTrack.FileTrackInfo.MediaInfo.AudioFormat)),
                         Times.Once());
+        }
+
+        [Test]
+        public void should_publish_author_scanned_when_author_folder_is_empty()
+        {
+            GivenAuthorFolder();
+            GivenFiles(new List<string>());
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.GetAuthors(It.IsAny<List<int>>()))
+                .Returns(new List<Author> { _author });
+
+            Subject.Scan(new List<string> { _author.Path }, authorIds: new List<int> { _author.Id });
+
+            Mocker.GetMock<IEventAggregator>()
+                .Verify(v => v.PublishEvent(It.Is<AuthorScannedEvent>(e => e.Author == _author)), Times.Once());
+        }
+
+        [Test]
+        public void should_still_publish_author_scanned_when_a_queued_author_was_deleted()
+        {
+            GivenAuthorFolder();
+            GivenFiles(new List<string>());
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.GetAuthors(It.IsAny<List<int>>()))
+                .Throws(new ApplicationException("Expected query to return 2 rows but returned 1"));
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.GetAllAuthors())
+                .Returns(new List<Author> { _author });
+
+            Subject.Scan(new List<string> { _author.Path }, authorIds: new List<int> { _author.Id, 99999 });
+
+            Mocker.GetMock<IEventAggregator>()
+                .Verify(v => v.PublishEvent(It.Is<AuthorScannedEvent>(e => e.Author == _author)), Times.Once());
+
+            ExceptionVerification.ExpectedWarns(2);
+        }
+
+        [Test]
+        public void should_publish_scan_skipped_for_existing_authors_when_root_folder_is_empty_and_one_was_deleted()
+        {
+            GivenRootFolder();
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.GetAuthors(It.IsAny<List<int>>()))
+                .Throws(new ApplicationException("Expected query to return 2 rows but returned 1"));
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.GetAllAuthors())
+                .Returns(new List<Author> { _author });
+
+            Subject.Scan(new List<string> { _author.Path }, authorIds: new List<int> { _author.Id, 99999 });
+
+            Mocker.GetMock<IEventAggregator>()
+                .Verify(v => v.PublishEvent(It.Is<AuthorScanSkippedEvent>(e => e.Author == _author)), Times.Once());
+
+            ExceptionVerification.ExpectedWarns(2);
         }
     }
 }
