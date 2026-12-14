@@ -562,7 +562,7 @@ namespace NzbDrone.Core.Test.MediaFiles.DiskScanServiceTests
                                           l[0].MediaInfo.AudioFormat == localTrack.FileTrackInfo.MediaInfo.AudioFormat)),
                         Times.Once());
         }
-    
+
         [Test]
         public void should_publish_author_scanned_when_author_folder_is_empty()
         {

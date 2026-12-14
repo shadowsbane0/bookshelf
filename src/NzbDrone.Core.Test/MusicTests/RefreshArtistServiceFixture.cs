@@ -350,7 +350,7 @@ namespace NzbDrone.Core.Test.MusicTests
 
             ExceptionVerification.ExpectedWarns(1);
         }
-    
+
         [Test]
         public void should_only_monitor_requested_books_while_specific_book_add_options_are_pending()
         {

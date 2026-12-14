@@ -217,7 +217,7 @@ namespace NzbDrone.Core.Test.MusicTests
             var author = Subject.AddAuthor(newAuthor);
             author.Path.Should().Be(newAuthor.Path + " (3)");
         }
-    
+
         [Test]
         public void should_return_existing_author_when_canonical_id_already_in_library()
         {

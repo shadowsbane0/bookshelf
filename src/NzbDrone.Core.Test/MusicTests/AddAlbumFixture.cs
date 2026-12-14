@@ -210,7 +210,7 @@ namespace NzbDrone.Core.Test.MusicTests
             AddBookService.SelectEdition(new List<Edition>(), "x").Should().BeNull();
             AddBookService.SelectEdition(null, null).Should().BeNull();
         }
-    
+
         [Test]
         public void should_reuse_existing_edition_rows_when_book_already_exists()
         {
