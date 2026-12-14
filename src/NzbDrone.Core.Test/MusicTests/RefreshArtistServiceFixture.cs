@@ -160,6 +160,8 @@ namespace NzbDrone.Core.Test.MusicTests
         [Test]
         public void should_call_new_book_monitor_service_when_adding_book()
         {
+            _author.Monitored = true;
+
             var newBook = Builder<Book>.CreateNew()
                 .With(x => x.Id = 0)
                 .With(x => x.ForeignBookId = "3")
@@ -383,6 +385,79 @@ namespace NzbDrone.Core.Test.MusicTests
 
             Mocker.GetMock<IMonitorNewBookService>()
                 .Verify(x => x.ShouldMonitorNewBook(It.IsAny<Book>(), It.IsAny<List<Book>>(), It.IsAny<NewItemMonitorTypes>()), Times.Never());
+        }
+
+        private List<Book> RefreshWithNewBook(Book newBook)
+        {
+            _remoteBooks.Add(newBook);
+
+            var newAuthorInfo = _author.JsonClone();
+            newAuthorInfo.Metadata = _author.Metadata.Value.JsonClone();
+            newAuthorInfo.Books = _remoteBooks;
+
+            GivenNewAuthorInfo(newAuthorInfo);
+            GivenBooksForRefresh(_books);
+            AllowAuthorUpdate();
+
+            List<Book> inserted = null;
+            Mocker.GetMock<IBookService>(MockBehavior.Strict)
+                .Setup(s => s.InsertMany(It.IsAny<List<Book>>()))
+                .Callback<List<Book>>(b => inserted = b);
+
+            Subject.Execute(new RefreshAuthorCommand(_author.Id));
+
+            return inserted;
+        }
+
+        [Test]
+        public void should_not_monitor_new_books_for_unmonitored_author_without_add_options()
+        {
+            _author.Monitored = false;
+            _author.MonitorNewItems = NewItemMonitorTypes.All;
+            _author.AddOptions = null;
+
+            var newBook = Builder<Book>.CreateNew().With(x => x.Id = 0).With(x => x.ForeignBookId = "5").Build();
+
+            var inserted = RefreshWithNewBook(newBook);
+
+            inserted.Should().NotBeNull();
+            inserted.Single(x => x.ForeignBookId == "5").Monitored.Should().BeFalse();
+
+            Mocker.GetMock<IMonitorNewBookService>()
+                .Verify(x => x.ShouldMonitorNewBook(It.IsAny<Book>(), It.IsAny<List<Book>>(), It.IsAny<NewItemMonitorTypes>()), Times.Never());
+        }
+
+        [Test]
+        public void should_not_monitor_new_books_for_refresh_created_parent_author()
+        {
+            _author.Monitored = false;
+            _author.MonitorNewItems = NewItemMonitorTypes.None;
+            _author.AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.None, SearchForMissingBooks = false };
+
+            var newBook = Builder<Book>.CreateNew().With(x => x.Id = 0).With(x => x.ForeignBookId = "6").Build();
+
+            var inserted = RefreshWithNewBook(newBook);
+
+            inserted.Should().NotBeNull();
+            inserted.Single(x => x.ForeignBookId == "6").Monitored.Should().BeFalse();
+        }
+
+        [Test]
+        public void should_still_follow_monitor_new_items_for_monitored_author()
+        {
+            _author.Monitored = true;
+            _author.MonitorNewItems = NewItemMonitorTypes.All;
+            _author.AddOptions = null;
+
+            var newBook = Builder<Book>.CreateNew().With(x => x.Id = 0).With(x => x.ForeignBookId = "7").Build();
+
+            var inserted = RefreshWithNewBook(newBook);
+
+            inserted.Should().NotBeNull();
+            inserted.Single(x => x.ForeignBookId == "7").Monitored.Should().BeTrue();
+
+            Mocker.GetMock<IMonitorNewBookService>()
+                .Verify(x => x.ShouldMonitorNewBook(newBook, _books, NewItemMonitorTypes.All), Times.Once());
         }
     }
 }

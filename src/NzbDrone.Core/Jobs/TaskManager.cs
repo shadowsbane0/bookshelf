@@ -31,13 +31,15 @@ namespace NzbDrone.Core.Jobs
     {
         private readonly IScheduledTaskRepository _scheduledTaskRepository;
         private readonly IConfigService _configService;
+        private readonly IConfigFileProvider _configFileProvider;
         private readonly Logger _logger;
         private readonly ICached<ScheduledTask> _cache;
 
-        public TaskManager(IScheduledTaskRepository scheduledTaskRepository, IConfigService configService, ICacheManager cacheManager, Logger logger)
+        public TaskManager(IScheduledTaskRepository scheduledTaskRepository, IConfigService configService, IConfigFileProvider configFileProvider, ICacheManager cacheManager, Logger logger)
         {
             _scheduledTaskRepository = scheduledTaskRepository;
             _configService = configService;
+            _configFileProvider = configFileProvider;
             _cache = cacheManager.GetCache<ScheduledTask>(GetType());
             _logger = logger;
         }
@@ -92,7 +94,7 @@ namespace NzbDrone.Core.Jobs
 
                     new ScheduledTask
                     {
-                        Interval = 24 * 60,
+                        Interval = GetRefreshAuthorInterval(),
                         TypeName = typeof(RefreshAuthorCommand).FullName
                     },
 
@@ -168,6 +170,24 @@ namespace NzbDrone.Core.Jobs
             }
 
             return interval * 60 * 24;
+        }
+
+        private int GetRefreshAuthorInterval()
+        {
+            // RefreshAuthorInterval (config.xml) or Readarr__Refresh__AuthorIntervalMinutes (env); 0 disables the scheduled refresh
+            var interval = _configFileProvider.RefreshAuthorInterval;
+
+            if (interval <= 0)
+            {
+                return 0;
+            }
+
+            if (interval < 60)
+            {
+                return 60;
+            }
+
+            return interval;
         }
 
         private int GetRssSyncInterval()

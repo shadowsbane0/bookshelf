@@ -52,6 +52,7 @@ namespace NzbDrone.App.Test
             container.RegisterInstance<IOptions<ServerOptions>>(new Mock<IOptions<ServerOptions>>().Object);
             container.RegisterInstance<IOptions<UpdateOptions>>(new Mock<IOptions<UpdateOptions>>().Object);
             container.RegisterInstance<IOptions<LogOptions>>(new Mock<IOptions<LogOptions>>().Object);
+            container.RegisterInstance<IOptions<RefreshOptions>>(new Mock<IOptions<RefreshOptions>>().Object);
 
             _container = container.GetServiceProvider();
         }

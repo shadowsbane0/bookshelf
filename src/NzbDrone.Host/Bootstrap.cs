@@ -105,6 +105,7 @@ namespace NzbDrone.Host
                                 services.Configure<AuthOptions>(config.GetSection("Readarr:Auth"));
                                 services.Configure<ServerOptions>(config.GetSection("Readarr:Server"));
                                 services.Configure<LogOptions>(config.GetSection("Readarr:Log"));
+                                services.Configure<RefreshOptions>(config.GetSection("Readarr:Refresh"));
                                 services.Configure<UpdateOptions>(config.GetSection("Readarr:Update"));
                             }).Build();
 
@@ -169,6 +170,7 @@ namespace NzbDrone.Host
                     services.Configure<AuthOptions>(config.GetSection("Readarr:Auth"));
                     services.Configure<ServerOptions>(config.GetSection("Readarr:Server"));
                     services.Configure<LogOptions>(config.GetSection("Readarr:Log"));
+                    services.Configure<RefreshOptions>(config.GetSection("Readarr:Refresh"));
                     services.Configure<UpdateOptions>(config.GetSection("Readarr:Update"));
                 })
                 .ConfigureWebHost(builder =>
