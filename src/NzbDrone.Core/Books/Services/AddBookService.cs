@@ -236,9 +236,12 @@ namespace NzbDrone.Core.Books
                 }
             }
 
-            // Fall back to the edition the metadata source picked, then the most popular one
-            return editions.FirstOrDefault(x => x.Monitored) ??
-                   editions.OrderByDescending(x => x.Ratings?.Popularity ?? 0).First();
+            // Fall back to the edition the metadata source picked, then the most popular one.
+            // Prefer an English edition whenever one exists.
+            var candidates = EditionLanguagePreference.PreferEnglish(editions);
+
+            return candidates.FirstOrDefault(x => x.Monitored) ??
+                   candidates.OrderByDescending(x => x.Ratings?.Popularity ?? 0).First();
         }
     }
 }

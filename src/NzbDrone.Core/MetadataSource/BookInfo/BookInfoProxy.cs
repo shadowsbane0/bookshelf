@@ -559,7 +559,7 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
                 // Double check at least one edition is monitored
                 if (book.Editions.Value.Any() && !book.Editions.Value.Any(x => x.Monitored))
                 {
-                    var mostPopular = book.Editions.Value.OrderByDescending(x => x.Ratings.Popularity).First();
+                    var mostPopular = EditionLanguagePreference.PreferEnglish(book.Editions.Value).OrderByDescending(x => x.Ratings.Popularity).First();
                     mostPopular.Monitored = true;
                 }
             }
@@ -886,8 +886,8 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
             {
                 book.Editions = resource.Books.Select(x => MapEdition(x)).ToList();
 
-                // monitor the most popular release
-                var mostPopular = book.Editions.Value.MaxBy(x => x.Ratings.Popularity);
+                // monitor the most popular English release when there is one, otherwise the most popular release
+                var mostPopular = EditionLanguagePreference.PreferEnglish(book.Editions.Value).MaxBy(x => x.Ratings.Popularity);
                 if (mostPopular != null)
                 {
                     mostPopular.Monitored = true;

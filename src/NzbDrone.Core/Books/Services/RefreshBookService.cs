@@ -298,7 +298,9 @@ namespace NzbDrone.Core.Books
                 return;
             }
 
-            var toMonitor = monitored.OrderByDescending(x => x.Id > 0 ? _mediaFileService.GetFilesByEdition(x.Id).Count : 0)
+            // Prefer English editions when choosing which edition to monitor; keep the existing order otherwise
+            var toMonitor = EditionLanguagePreference.PreferEnglish(monitored)
+                .OrderByDescending(x => x.Id > 0 ? _mediaFileService.GetFilesByEdition(x.Id).Count : 0)
                 .ThenByDescending(x => x.Ratings.Popularity).First();
 
             monitored.ForEach(x => x.Monitored = false);
