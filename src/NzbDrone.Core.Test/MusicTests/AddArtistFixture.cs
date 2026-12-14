@@ -217,5 +217,49 @@ namespace NzbDrone.Core.Test.MusicTests
             var author = Subject.AddAuthor(newAuthor);
             author.Path.Should().Be(newAuthor.Path + " (3)");
         }
+    
+        [Test]
+        public void should_return_existing_author_when_canonical_id_already_in_library()
+        {
+            var newAuthor = new Author
+            {
+                ForeignAuthorId = "requested",
+                RootFolderPath = @"C:\Test\Music"
+            };
+
+            _fakeAuthor.Metadata.Value.ForeignAuthorId = "canonical";
+            GivenValidAuthor("requested");
+            GivenValidPath();
+
+            var existing = Builder<Author>.CreateNew().With(a => a.Id = 11).Build();
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.FindById("canonical"))
+                .Returns(existing);
+
+            var author = Subject.AddAuthor(newAuthor);
+
+            author.Should().BeSameAs(existing);
+            Mocker.GetMock<IAuthorService>()
+                .Verify(s => s.AddAuthor(It.IsAny<Author>(), It.IsAny<bool>()), Times.Never());
+        }
+
+        [Test]
+        public void should_skip_duplicate_authors_in_bulk_add()
+        {
+            var a1 = new Author { ForeignAuthorId = "requested", RootFolderPath = @"C:\Test\Music" };
+            var a2 = new Author { ForeignAuthorId = "requested", RootFolderPath = @"C:\Test\Music" };
+
+            _fakeAuthor.Metadata.Value.ForeignAuthorId = "canonical";
+            GivenValidAuthor("requested");
+            GivenValidPath();
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.AddAuthors(It.IsAny<List<Author>>(), It.IsAny<bool>()))
+                .Returns<List<Author>, bool>((l, _) => l);
+
+            var added = Subject.AddAuthors(new List<Author> { a1, a2 });
+
+            added.Should().HaveCount(1);
+        }
     }
 }

@@ -282,9 +282,22 @@ namespace NzbDrone.Core.Books
 
         protected override void ProcessChildren(Author entity, SortedChildren children)
         {
+            var pending = entity.AddOptions;
+            var specificBooks = pending?.BooksToMonitor ?? new List<string>();
+            var pendingSpecific = pending != null && (specificBooks.Any() || pending.Monitor == MonitorTypes.None);
+
             foreach (var book in children.Added)
             {
-                book.Monitored = _monitorNewBookService.ShouldMonitorNewBook(book, children.UpToDate, entity.MonitorNewItems);
+                if (pendingSpecific)
+                {
+                    // Author was just added for specific books: only those books are monitored until
+                    // the post-add actions have run, regardless of MonitorNewItems.
+                    book.Monitored = specificBooks.Contains(book.ForeignBookId);
+                }
+                else
+                {
+                    book.Monitored = _monitorNewBookService.ShouldMonitorNewBook(book, children.UpToDate, entity.MonitorNewItems);
+                }
             }
         }
 

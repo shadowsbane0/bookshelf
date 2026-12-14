@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Linq;
 using FizzWare.NBuilder;
+using FluentAssertions;
 using Moq;
 using NUnit.Framework;
 using NzbDrone.Common.Extensions;
@@ -347,6 +349,40 @@ namespace NzbDrone.Core.Test.MusicTests
                 .Verify(v => v.UpdateMany(It.Is<List<Book>>(x => x.Count == _books.Count)));
 
             ExceptionVerification.ExpectedWarns(1);
+        }
+    
+        [Test]
+        public void should_only_monitor_requested_books_while_specific_book_add_options_are_pending()
+        {
+            var wanted = Builder<Book>.CreateNew().With(x => x.Id = 0).With(x => x.ForeignBookId = "3").Build();
+            var other = Builder<Book>.CreateNew().With(x => x.Id = 0).With(x => x.ForeignBookId = "4").Build();
+            _remoteBooks.Add(wanted);
+            _remoteBooks.Add(other);
+
+            _author.MonitorNewItems = NewItemMonitorTypes.All;
+            _author.AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.None, BooksToMonitor = new List<string> { "3" } };
+
+            var newAuthorInfo = _author.JsonClone();
+            newAuthorInfo.Metadata = _author.Metadata.Value.JsonClone();
+            newAuthorInfo.Books = _remoteBooks;
+
+            GivenNewAuthorInfo(newAuthorInfo);
+            GivenBooksForRefresh(_books);
+            AllowAuthorUpdate();
+
+            List<Book> inserted = null;
+            Mocker.GetMock<IBookService>(MockBehavior.Strict)
+                .Setup(s => s.InsertMany(It.IsAny<List<Book>>()))
+                .Callback<List<Book>>(b => inserted = b);
+
+            Subject.Execute(new RefreshAuthorCommand(_author.Id));
+
+            inserted.Should().NotBeNull();
+            inserted.Single(x => x.ForeignBookId == "3").Monitored.Should().BeTrue();
+            inserted.Single(x => x.ForeignBookId == "4").Monitored.Should().BeFalse();
+
+            Mocker.GetMock<IMonitorNewBookService>()
+                .Verify(x => x.ShouldMonitorNewBook(It.IsAny<Book>(), It.IsAny<List<Book>>(), It.IsAny<NewItemMonitorTypes>()), Times.Never());
         }
     }
 }
