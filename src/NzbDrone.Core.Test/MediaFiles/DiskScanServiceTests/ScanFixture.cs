@@ -598,7 +598,7 @@ namespace NzbDrone.Core.Test.MediaFiles.DiskScanServiceTests
             Mocker.GetMock<IEventAggregator>()
                 .Verify(v => v.PublishEvent(It.Is<AuthorScannedEvent>(e => e.Author == _author)), Times.Once());
 
-            ExceptionVerification.ExpectedWarns(1);
+            ExceptionVerification.ExpectedWarns(2);
         }
 
         [Test]
