@@ -140,18 +140,35 @@ namespace NzbDrone.Core.Books
             if (newAuthor == null)
             {
                 var oldAuthor = local.Author.Value;
-                var addAuthor = new Author
-                {
-                    Metadata = remote.AuthorMetadata.Value,
-                    MetadataProfileId = oldAuthor.MetadataProfileId,
-                    QualityProfileId = oldAuthor.QualityProfileId,
-                    RootFolderPath = _rootFolderService.GetBestRootFolderPath(oldAuthor.Path),
-                    Monitored = oldAuthor.Monitored,
-                    Tags = oldAuthor.Tags
-                };
-                _logger.Debug($"Adding missing parent author {addAuthor}");
-                _addAuthorService.AddAuthor(addAuthor);
+                var addAuthor = BuildMissingParentAuthor(oldAuthor, remote.AuthorMetadata.Value, _rootFolderService.GetBestRootFolderPath(oldAuthor.Path));
+                _logger.Debug($"Adding missing parent author {addAuthor} (unmonitored, no refresh, no search)");
+
+                // No refresh here: the parent only has to exist so the book does not disappear.
+                // A refresh would pull in the new author's whole bibliography and can cascade into more authors.
+                _addAuthorService.AddAuthor(addAuthor, false);
             }
+        }
+
+        public static Author BuildMissingParentAuthor(Author oldAuthor, AuthorMetadata metadata, string rootFolderPath)
+        {
+            // Authors created by a refresh carry no requested-books list and never inherit import list options.
+            return new Author
+            {
+                Metadata = metadata,
+                MetadataProfileId = oldAuthor.MetadataProfileId,
+                QualityProfileId = oldAuthor.QualityProfileId,
+                RootFolderPath = rootFolderPath,
+                Monitored = false,
+                MonitorNewItems = NewItemMonitorTypes.None,
+                Tags = oldAuthor.Tags,
+                AddOptions = new AddAuthorOptions
+                {
+                    Monitor = MonitorTypes.None,
+                    Monitored = false,
+                    SearchForMissingBooks = false,
+                    BooksToMonitor = new List<string>()
+                }
+            };
         }
 
         protected override bool ShouldDelete(Book local)

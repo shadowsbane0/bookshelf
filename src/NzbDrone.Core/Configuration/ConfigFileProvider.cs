@@ -60,6 +60,7 @@ namespace NzbDrone.Core.Configuration
         string PostgresLogDb { get; }
         string PostgresCacheDb { get; }
         bool TrustCgnatIpAddresses { get; }
+        int RefreshAuthorInterval { get; }
     }
 
     public class ConfigFileProvider : IConfigFileProvider
@@ -75,6 +76,7 @@ namespace NzbDrone.Core.Configuration
         private readonly ServerOptions _serverOptions;
         private readonly UpdateOptions _updateOptions;
         private readonly LogOptions _logOptions;
+        private readonly RefreshOptions _refreshOptions;
 
         private readonly string _configFile;
 
@@ -89,7 +91,8 @@ namespace NzbDrone.Core.Configuration
                                   IOptions<AppOptions> appOptions,
                                   IOptions<ServerOptions> serverOptions,
                                   IOptions<UpdateOptions> updateOptions,
-                                  IOptions<LogOptions> logOptions)
+                                  IOptions<LogOptions> logOptions,
+                                  IOptions<RefreshOptions> refreshOptions)
         {
             _cache = cacheManager.GetCache<string>(GetType());
             _eventAggregator = eventAggregator;
@@ -101,6 +104,7 @@ namespace NzbDrone.Core.Configuration
             _serverOptions = serverOptions.Value;
             _updateOptions = updateOptions.Value;
             _logOptions = logOptions.Value;
+            _refreshOptions = refreshOptions?.Value ?? new RefreshOptions();
         }
 
         public Dictionary<string, object> GetConfigDictionary()
@@ -279,6 +283,9 @@ namespace NzbDrone.Core.Configuration
         public int SyslogPort => _logOptions.SyslogPort ?? GetValueInt("SyslogPort", 514, persist: false);
 
         public string SyslogLevel => _logOptions.SyslogLevel ?? GetValue("SyslogLevel", LogLevel, persist: false).ToLowerInvariant();
+
+        // Minutes between scheduled RefreshAuthor runs. Env Readarr__Refresh__AuthorIntervalMinutes wins over config.xml.
+        public int RefreshAuthorInterval => _refreshOptions.AuthorIntervalMinutes ?? GetValueInt("RefreshAuthorInterval", 24 * 60);
 
         public int GetValueInt(string key, int defaultValue, bool persist = true)
         {

@@ -65,6 +65,36 @@ namespace NzbDrone.Common.Test
             Mocker.GetMock<IOptions<UpdateOptions>>()
                 .Setup(v => v.Value)
                 .Returns(new UpdateOptions());
+
+            Mocker.GetMock<IOptions<RefreshOptions>>()
+                .Setup(v => v.Value)
+                .Returns(new RefreshOptions());
+        }
+
+        [Test]
+        public void RefreshAuthorInterval_defaults_to_one_day()
+        {
+            Subject.RefreshAuthorInterval.Should().Be(1440);
+        }
+
+        [Test]
+        public void RefreshAuthorInterval_reads_config_file()
+        {
+            Subject.SetValue("RefreshAuthorInterval", 10080);
+
+            Subject.RefreshAuthorInterval.Should().Be(10080);
+        }
+
+        [Test]
+        public void RefreshAuthorInterval_environment_overrides_config_file()
+        {
+            Mocker.GetMock<IOptions<RefreshOptions>>()
+                .Setup(v => v.Value)
+                .Returns(new RefreshOptions { AuthorIntervalMinutes = 0 });
+
+            Subject.SetValue("RefreshAuthorInterval", 10080);
+
+            Subject.RefreshAuthorInterval.Should().Be(0);
         }
 
         [Test]

@@ -294,6 +294,11 @@ namespace NzbDrone.Core.Books
                     // the post-add actions have run, regardless of MonitorNewItems.
                     book.Monitored = specificBooks.Contains(book.ForeignBookId);
                 }
+                else if (!entity.Monitored)
+                {
+                    // An unmonitored author never gets monitored books from a refresh, whatever MonitorNewItems says.
+                    book.Monitored = false;
+                }
                 else
                 {
                     book.Monitored = _monitorNewBookService.ShouldMonitorNewBook(book, children.UpToDate, entity.MonitorNewItems);
