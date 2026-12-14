@@ -17,7 +17,7 @@ namespace NzbDrone.Core.Test.MusicTests
                 ForeignEditionId = id,
                 Language = language,
                 Monitored = monitored,
-                Ratings = new Ratings { Popularity = popularity }
+                Ratings = new Ratings { Value = (decimal)popularity, Votes = 1 }
             };
         }
 
